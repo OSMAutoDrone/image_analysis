@@ -1,0 +1,372 @@
+================================================================================
+IQA PIPELINE - ANALYSIS NOTES
+State as of 2026-09-10. Every measurement was taken on the OSM set
+(../AI_analysis/data/base/osm/img, 198 aerial images) unless stated otherwise.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. BRISQUE IS OUT OF ITS DOMAIN ON THIS SET   [the most structural finding]
+--------------------------------------------------------------------------------
+On 40 SOURCE images, free of any injected defect:
+
+    BRISQUE   median 21.2   p10 10.0   p90 40.8
+    28 % already exceed 30 without a single defect applied.
+
+BRISQUE is an NSS model (statistics of MSCN coefficients) calibrated on natural
+photographs. Vegetation texture seen from above departs from that model. Direct
+consequence: part of what we read as a correction failure is a floor that even
+the perfect image does not clear.
+
+It is also a bias risk for the whole test protocol: BRISQUE serves as both the
+detector AND the success criterion. If it is miscalibrated on the domain, it
+distorts both ends of the measurement.
+
+FIRST ACTION: threshold raised from 30 to 42. That was not enough - see below.
+
+FINAL ACTION: BRISQUE HAS BEEN REMOVED FROM THE PIPELINE.
+Compared against f_detect on the 198 degraded images of the bench:
+
+                        BRISQUE (threshold 42)   f_detect
+    cost per image            640 ms              10.9 ms     (x59)
+    false positives on
+    non-frequency classes       17                    0
+    noisy images caught       18/28                28/28
+    blurred images caught     29/29                26/29
+    total errors, freq axis     27                    9
+
+Cross-check: 20 images rejected by BRISQUE that f_detect cannot name (they
+became low_quality without any spatial measure finding anything), and 15 images
+let through by BRISQUE where f_detect sees a defect, including all 10 noisy
+ones. The architecture gated the good detector behind the bad one.
+
+WHAT WE LOST BY REMOVING IT, and it is real: the only INDEPENDENT witness.
+Detection and verification now use the same two measures, so "corrected" means
+"the pipeline agrees with itself". See section 12.
+
+CAVEAT: the bench only contains Gaussian blur and Gaussian noise, which is
+exactly what f_detect measures. Its victory is partly circular. On real data
+(compression, ringing, banding, motion blur), BRISQUE might catch what the two
+measures ignore. The bench cannot judge that.
+
+
+--------------------------------------------------------------------------------
+2. THE FREQUENCY CASCADE WAS DESTROYING ITSELF   [FIXED]
+--------------------------------------------------------------------------------
+The old correct_frequency always applied the sharpen THEN the 3x3 mean, chaining
+on the already-modified image. Measured:
+
+    image             degraded   +sharpen   +sharpen+mean
+    img_134_blur        65.7       41.0          64.4
+    img_149_blur        49.6       39.2          47.4
+    img_07_noise        40.9       91.3          16.5
+
+On a blurred image, the mean entirely cancels the gain from the sharpen.
+On a noisy image, the sharpen amplifies the noise and DOUBLES the score before
+the mean catches up. In both directions the first step was wasted or harmful.
+
+ACTION TAKEN: both corrections now start from the original image, and only one
+of the two is kept. A single tag therefore describes the outgoing image.
+BRISQUE budget: 2 passes on nearly every image (input plus the sharpen result),
+a 3rd only on those failing twice, to settle the noise branch.
+
+
+--------------------------------------------------------------------------------
+2 bis. THE EXPOSURE CORRECTION OVERSHOT THE TARGET   [FIXED]
+--------------------------------------------------------------------------------
+The old gain formula, factor = (255 - mean) / 127.5, is only exact at the fixed
+point (mean = 127.5). Everywhere else it overshoots, and the further away the
+worse. To bring a mean m onto a target t, the correct gain is t/m; at m = 225
+the old formula applied 0.236 where 0.511 was needed.
+
+Real trace on img_147_overexposed.jpg, range [70,160]:
+
+    pass       mean   factor    chroma
+    start     224.9       -      11.15
+    1          53.0     0.236     3.37   -> tag overexposed_corrected
+    2          83.9     1.584     4.94   -> tag underexposed_corrected
+
+Pass 1 jumps clear over the whole range and lands in underexposure; pass 2
+climbs back. Hence an image carrying BOTH opposite tags, plus an undersaturated
+tag since the chroma dropped below SAT_LOW along the way.
+
+Measured on the 56 exposure-defect images of the bench:
+
+    formula                    in range in 1 pass   output chroma < 6
+    (255 - mean) / 127.5            33 / 56              17 / 56
+    EXP_TARGET / mean               56 / 56               5 / 56
+
+ACTION TAKEN: factor = clip(EXP_TARGET / mean, 0.2, 5.0), applied through
+cv2.convertScaleAbs instead of the identity kernel passed to filter2D (same
+result, far fewer operations). EXP_MAX_PASSES = 3 is kept as a guard rail: when
+brightening, clipping can still keep the mean from reaching the target in one go.
+
+
+--------------------------------------------------------------------------------
+3. BLUR AND NOISE ARE TRIVIALLY SEPARABLE   [FIXED - f_detect]
+--------------------------------------------------------------------------------
+BRISQUE says "degraded", never "degraded how". Two very simple indicators are
+enough. Laplacian variance and the Immerkaer noise estimator, medians and
+[p10-p90] per class:
+
+    class             laplacian var.       noise sigma
+    blur                10 [    4 -    33]   0.31 [0.28 - 0.36]
+    clean              351 [  111 -   917]   1.21 [0.62 - 2.25]
+    noise             3572 [ 1548 -  6012]  12.83 [8.15 - 16.26]
+    overexposed        971 [  374 -  2142]   2.16 [1.08 - 3.53]
+    underexposed        84 [   28 -   125]   0.76 [0.40 - 0.98]
+
+Two to three orders of magnitude apart, with no overlap between blur and noise.
+Simple thresholding on these two quantities discriminates what BRISQUE will
+never discriminate, and would replace the current trial-and-error with an actual
+detection.
+
+Immerkaer: convolution by [[1,-2,1],[-2,4,-2],[1,-2,1]], then
+    sigma = sqrt(pi/2) * sum(|conv|) / (6 * (W-2) * (H-2))
+
+WARNING: both indicators depend on exposure. The underexposed images sit at
+laplacian var. 84 [28-125], squarely in the blur zone. A gradient-based blur
+detector will classify dark images as blurred unless exposure is normalised
+FIRST. See section 6.
+
+
+--------------------------------------------------------------------------------
+4. NON-LOCAL MEANS CRUSHES THE NOISE   [lead, not implemented]
+--------------------------------------------------------------------------------
+Median BRISQUE on 20 noisy images, by denoiser:
+
+    degraded, before correction       45.5   [p10 30.9 - p90 53.2]
+    3x3 mean (current)                36.3   [    30.1 -     42.4]
+    bilateral filter                  28.5   [    13.1 -     36.9]
+    non-local means                   11.5   [    -5.2 -     31.8]
+
+cv2.fastNlMeansDenoisingColored(img, None, 7, 7, 7, 21) - one line.
+Takes the noise from "barely under the threshold" to "well under it".
+Slower than the 3x3 mean, but applied only once per image.
+
+
+--------------------------------------------------------------------------------
+5. BLUR STAYS CAPPED   [fundamental limit]
+--------------------------------------------------------------------------------
+Median BRISQUE on 20 blurred images:
+
+    degraded, before correction       63.4
+    3x3 sharpen kernel (current)      40.1
+    Gaussian unsharp mask             63.1   (does not help here at all)
+
+The current sharpen gains 23 points, which is not nothing - and with the
+threshold at 42 it now lets a share of the blurred images through, which was not
+the case at 30. But this is destroyed information: we will not climb much higher
+by purely mathematical means.
+
+Untested leads to go further:
+  - deconvolution: skimage.restoration.richardson_lucy or unsupervised_wiener.
+    On the bench the PSF is KNOWN (the generator applies a Gaussian blur whose
+    sigma is recorded in the manifest) - that gives an honest upper bound on what
+    a deconvolution can recover. In real conditions the PSF is unknown, which
+    would call for blind deconvolution.
+  - learned model: Real-ESRGAN, NAFNet, SwinIR, DnCNN.
+    torch 2.10 and torchvision 0.25 are already installed in the .venv.
+
+
+--------------------------------------------------------------------------------
+6. STAGE ORDER   [lead]
+--------------------------------------------------------------------------------
+Current order: frequency -> exposure -> saturation, each stage gated on the
+success of the previous one.
+
+Two reasons to move exposure first:
+  - the blur indicators (section 3) depend on exposure;
+  - a very dark or very bright image has degraded MSCN statistics, so BRISQUE
+    penalises it for a reason that has nothing to do with frequency.
+
+WARNING, the stages are NOT independent in the exposure -> saturation direction.
+A scalar gain in BGR preserves the S channel of HSV, which is a ratio, but NOT
+the LAB chroma, which follows luminance: darkening an image reduces its chroma.
+Measured on img_147, mean brought from 224.9 down to 53.0: the chroma falls from
+11.15 to 3.37, that is from a value comfortably inside [6,30] to one below it.
+The saturation stage then finds itself repairing damage caused by the previous
+stage, and the bench records an undersaturated tag that does not describe the
+input image.
+
+The reverse direction is clean: scaling the chroma in LAB leaves L* untouched,
+so saturation does not disturb exposure.
+
+The fix from section 2 bis greatly reduces the problem (17 -> 5 images out of 56
+desaturated below the threshold) without removing it: darkening reduces chroma,
+that is physics. If the remainder is a nuisance, the lead is to measure and
+correct the chroma AFTER exposure normalisation, which the current order already
+does.
+
+WARNING about the gating: an upstream failure stops the later stages from
+EVEN RUNNING. An image blocked on BRISQUE will never reach the exposure stage.
+This is visible in evaluate_pipeline through the blocked_on column.
+
+
+--------------------------------------------------------------------------------
+7. SATURATION: WHY LAB CHROMA AND NOT THE S CHANNEL
+--------------------------------------------------------------------------------
+The S channel of HSV is a ratio, S = (max-min)/max. It blows up on dark pixels
+and collapses on near-white ones: it therefore tracks exposure as much as
+colorimetry. Observed directly:
+
+    image     meanV   meanS (HSV)   LAB chroma
+    5.jpg       75        198          20.7
+    2.jpg      135        167          40.3
+
+5.jpg comes out "ultra-saturated" in HSV when its perceptual chroma is half that
+of 2.jpg. LAB chroma, sqrt((a-128)^2 + (b-128)^2), is stable and perceptually
+linear. Adopted: SAT_LOW 6.0 / SAT_HIGH 30.0.
+
+Guard rail SAT_GREY = 1.0: below it, the image is a genuine black and white shot
+rather than a washed-out one. Without it, such an image would be forever
+"undersaturated" and would never converge, since multiplying a zero chroma
+produces nothing.
+
+Clipping makes the chroma gain strongly sub-linear: a x3 gain only yields an
+effective factor of about 1.6. Heavy oversaturation is unrecoverable, like
+overexposure - the correction washes out without restoring the hue.
+
+
+--------------------------------------------------------------------------------
+8. PROFILE OF THE SOURCE DATA SET (198 images)
+--------------------------------------------------------------------------------
+    mean luminance   min 40   p5 76   med 120   p95 149   max 191
+    LAB chroma       min 5.0  p5 7.3  med 12.2  p95 18.6  max 25.3
+
+    already outside exposure range [70,160]:  8 under + 3 over = 11 / 198 (5.6 %)
+    already outside saturation range [6,30]:  3 under         =  3 / 198
+    no black and white image (min chroma 5.0)
+
+In other words the "clean" class of the bench is not perfectly clean: one of its
+images was already out of tolerance before any degradation (img_249.jpg).
+And 28 % exceed a BRISQUE of 30 (section 1).
+
+
+--------------------------------------------------------------------------------
+9. CALIBRATION OF THE ABERRATION GENERATOR
+--------------------------------------------------------------------------------
+The intensity ranges were chosen by measurement, not by judgement. The first
+"reasonable" estimates were all too weak:
+
+    chroma gain          x2    x3    x4    x5
+    % above 30          12 %  65 %  88 %  100 %
+
+Adopted: oversaturation x3.0-6.0, undersaturation x0.30-0.48 (the floor avoids
+the black and white guard), overexposure x1.70-2.60, underexposure x0.30-0.45,
+blur sigma 1.0-3.5 px, noise sigma 8-25 grey levels.
+
+Checked on the 198 generated images, share that genuinely leaves the tolerance:
+    overexposed 93 %   underexposed 100 %   oversaturated 96 %   undersaturated 93 %
+
+The rest start too close to the edge. The *_after columns of the manifest make
+it possible to exclude them before computing a detection rate.
+
+Note: Gaussian noise drawn independently per channel RAISES the measured chroma
+(one example: 11.66 -> 24.11). A noisy image can therefore legitimately trip the
+saturation stage as well.
+
+
+--------------------------------------------------------------------------------
+10. LEADS BY GAIN / EFFORT RATIO
+--------------------------------------------------------------------------------
+DONE   Restart both corrections from the original image            (section 2)
+DONE   Exposure gain aims at the target instead of overshooting    (section 2 bis)
+DONE   f_detect names the defect instead of guessing it            (section 3)
+DONE   BRISQUE removed from the pipeline                           (sections 1, 12)
+
+1.  Move exposure ahead of frequency. This has become the FIRST source of
+    error: 6 underexposed images out of 28 named "blur", because the laplacian
+    variance drops with brightness.                      (sections 3, 6, 12)
+2.  SSIM against the source in evaluate_pipeline, to recover an independent
+    witness of correction success.                               (section 12)
+3.  3x3 mean -> non-local means. One line.                         (section 4)
+4.  Statistical study of BRISQUE: moot since its removal, to be reopened only
+    if we bring it back as a witness.                             (section 1)
+5.  Deconvolution or a learned model for blur. SSIM shows the sharpen restores
+    nothing (+0.021).                                        (sections 5, 12)
+
+
+--------------------------------------------------------------------------------
+11. TOOLING
+--------------------------------------------------------------------------------
+generate_abberation.py   builds the labelled bench + manifest.csv
+                         (7 equiprobable classes, seed 42, round-robin then
+                         shuffled distribution: classes balanced to within one
+                         image, not merely in expectation)
+
+evaluate_pipeline.py     runs the pipeline over the bench and writes under runs/:
+                           results.csv    one row per image
+                           confusion.csv  truth x prediction
+                           summary.txt    the terminal report, archived
+                           <outcome>/<class>/  one triptych per image,
+                                          source | degraded | corrected,
+                                          metrics captioned at each step
+
+                         outcomes: ok, ko_detection, ko_classification,
+                                   ko_correction, false_positive
+                         useful columns: blocked_on (first blocking gate)
+                                         fail_reason (all of them, with figures)
+                         ~4 s/image, dominated by BRISQUE.
+
+                         READING TRAP: in results.csv, mean_before and
+                         chroma_before refer to the DEGRADED image, that is the
+                         state before correction - not the source image.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+12. RESULTS AFTER REMOVING BRISQUE, AND THE 100 % TRAP
+--------------------------------------------------------------------------------
+Full run over the 198 images of the bench, before / after the removal:
+
+                        before (BRISQUE)   after (f_detect)
+    "ok" outcomes          156  (79 %)       188  (95 %)
+    exact class            151  (76 %)       180  (91 %)
+    runtime                 877 s              50 s
+
+    exact class        before   after
+    clean              22/29    28/29
+    blur               17/29    26/29
+    noise              18/28    28/28
+    overexposed        22/28    26/28
+    underexposed       27/28    22/28
+    oversaturated      21/28    25/28
+    undersaturated     24/28    25/28
+
+The only category that regresses is underexposed, 27 -> 22, and the cause is
+known and documented: 6 underexposed images are named "blur" because the
+laplacian variance drops with brightness. This has become the pipeline's first
+source of error, and its fix is lead no.1 (exposure before frequency).
+
+THE TRAP: the "corrected" column shows 100 % on all seven categories. That no
+longer means much, since the pipeline corrects until its OWN thresholds pass.
+There is no independent witness left.
+
+An independent witness does exist on the bench, and only there: the SOURCE
+image. Greyscale SSIM of the corrected image against the source:
+
+    class             degraded   corrected     gain
+    clean                1.000      0.988     -0.012
+    blur                 0.719      0.740     +0.021
+    noise                0.691      0.844     +0.152
+    overexposed          0.631      0.754     +0.123
+    underexposed         0.492      0.913     +0.421
+    oversaturated        0.952      0.920     -0.032
+    undersaturated       0.998      0.990     -0.008
+
+Reading: exposure and noise genuinely restore. BLUR DOES NOT - +0.021 is
+measurement noise. The sharpen pushes the laplacian variance above 40, which is
+exactly the gate it has to clear, without returning the image to its original
+state. The 26/29 blurred images counted as "corrected" are a facade. This is
+precisely the risk flagged when removing BRISQUE, and it materialised on the one
+category where the correction is mathematically powerless (section 5).
+
+Greyscale SSIM does NOT judge the saturation classes: it ignores chroma, so it
+sees the luminance side effects of the correction without seeing its benefit.
+The -0.032 and -0.008 are not interpretable as they stand; this would need an
+SSIM on a*/b* or a CIEDE2000 difference.
+
+TO DO: add SSIM against the source as a column of evaluate_pipeline. The
+PIPELINE cannot use it (no reference in production), but the BENCH has it, and
+it is the only way to tell a genuine restoration from a cleared threshold.
