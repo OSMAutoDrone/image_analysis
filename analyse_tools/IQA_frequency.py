@@ -9,7 +9,7 @@ import numpy as np
 #     clean      0.62 -  3.21       111 -  1219
 #     noise      7.81 - 16.18      1563 -  5704
 #
-# Noise is calculated using Immerkaer's mask, blurryness using the laplacian variance
+# Noise comes from Immerkaer's mask, blurriness from the laplacian variance.
 NOISE_SIGMA = 5.0
 BLUR_VARIANCE = 40
 

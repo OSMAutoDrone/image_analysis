@@ -21,6 +21,9 @@ def exp_analysis(img_arr):
 
 def exp_correction(img_arr, mean):
     """Scale the image so its mean luminance lands on EXP_TARGET.
+
+    The factor is a ratio, not an offset: multiplying keeps the relative
+    contrast of the scene, where adding a constant would flatten it.
     """
     factor = float(np.clip(EXP_TARGET / max(mean, 1e-6), *EXP_FACTOR_RANGE))
     return cv2.convertScaleAbs(img_arr, alpha=factor)

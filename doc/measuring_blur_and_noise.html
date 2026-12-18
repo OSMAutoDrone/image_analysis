@@ -1,0 +1,402 @@
+<title>Measuring blur and noise</title>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:ital,wght@0,400;0,500;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<style>
+  /* Single serif reading column, full-width figures and tables.
+     Neutrals biased toward cold blue (optical instrument); three categorical
+     hues reserved for the blurred / clean / noisy classes. */
+  :root {
+    --bg: #F2F5F7;
+    --surface: #FFFFFF;
+    --fg: #17212B;
+    --muted: #5B6977;
+    --line: #D6DEE5;
+    --accent: #1A5F87;
+    --blur: #6B4FA6;
+    --clean: #3F7D6E;
+    --noise: #B25F16;
+    --sans: "IBM Plex Sans", system-ui, sans-serif;
+    --serif: "IBM Plex Serif", Georgia, serif;
+    --mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0E141A;
+      --surface: #161F27;
+      --fg: #E2E9EF;
+      --muted: #94A3B1;
+      --line: #28333E;
+      --accent: #62AAD6;
+      --blur: #A48BDD;
+      --clean: #6FBCA8;
+      --noise: #DE9349;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0E141A;
+    --surface: #161F27;
+    --fg: #E2E9EF;
+    --muted: #94A3B1;
+    --line: #28333E;
+    --accent: #62AAD6;
+    --blur: #A48BDD;
+    --clean: #6FBCA8;
+    --noise: #DE9349;
+    color-scheme: dark;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--serif);
+    font-size: 16px;
+    line-height: 1.62;
+    padding-block: 3rem 5rem;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.15rem; }
+
+  h1 {
+    font-family: var(--sans); font-weight: 600; font-size: clamp(1.9rem, 5vw, 2.6rem);
+    line-height: 1.12; letter-spacing: -0.02em; margin: 0; text-wrap: balance;
+  }
+  .standfirst { font-size: 1.1rem; color: var(--muted); margin: 0; text-wrap: balance; }
+  .meta {
+    font-family: var(--mono); font-size: 0.75rem; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 0.09em; margin: 0;
+    padding-bottom: 1.2rem; border-bottom: 2px solid var(--fg);
+  }
+  h2 {
+    font-family: var(--sans); font-weight: 600; font-size: 1.45rem; letter-spacing: -0.01em;
+    margin: 2.4rem 0 0; text-wrap: balance;
+  }
+  h2 .num {
+    font-family: var(--mono); font-size: 0.8rem; color: var(--accent);
+    display: block; letter-spacing: 0.1em; margin-bottom: 0.25rem;
+  }
+  h3 {
+    font-family: var(--sans); font-weight: 600; font-size: 1.02rem;
+    margin: 1.5rem 0 0; color: var(--fg);
+  }
+  p { margin: 0; }
+  strong { font-weight: 600; }
+  em.term { font-style: italic; color: var(--muted); }
+  code {
+    font-family: var(--mono); font-size: 0.87em;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    padding: 0.08em 0.32em; border-radius: 3px;
+  }
+  pre {
+    font-family: var(--mono); font-size: 0.8rem; line-height: 1.55;
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    padding: 0.9rem 1rem; overflow-x: auto; margin: 0; border-radius: 2px;
+  }
+  pre code { background: none; padding: 0; font-size: 1em; }
+
+  figure { margin: 0.8rem 0 0; }
+  figure svg { display: block; width: 100%; max-width: 100%; height: auto; color: var(--fg); }
+  figcaption {
+    font-family: var(--sans); font-size: 0.83rem; color: var(--muted);
+    margin-top: 0.55rem; line-height: 1.5;
+  }
+  .figbox {
+    background: var(--surface); border: 1px solid var(--line);
+    padding: 1.1rem 1rem 0.9rem; border-radius: 3px;
+  }
+
+  .tablewrap { overflow-x: auto; }
+  table {
+    border-collapse: collapse; width: 100%; font-family: var(--sans);
+    font-size: 0.87rem; font-variant-numeric: tabular-nums; min-width: 340px;
+  }
+  th, td { text-align: right; padding: 0.42rem 0.6rem; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  thead th {
+    font-weight: 600; font-size: 0.72rem; text-transform: uppercase;
+    letter-spacing: 0.07em; color: var(--muted); border-bottom: 1.5px solid var(--fg);
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  td.pos { color: var(--clean); font-weight: 500; }
+  td.neg { color: var(--noise); font-weight: 500; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
+
+  .callout {
+    background: var(--surface); border: 1px solid var(--line);
+    border-left: 3px solid var(--noise); padding: 0.9rem 1.05rem; border-radius: 2px;
+    display: flex; flex-direction: column; gap: 0.5rem;
+  }
+  .callout .lbl {
+    font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase;
+    letter-spacing: 0.1em; color: var(--noise);
+  }
+  .foot {
+    margin-top: 2.5rem; padding-top: 1.1rem; border-top: 1px solid var(--line);
+    font-family: var(--sans); font-size: 0.83rem; color: var(--muted);
+  }
+</style>
+
+<div class="wrap">
+
+  <h1>Measuring blur and noise</h1>
+  <p class="standfirst">Two 3&times;3 convolutions that pull blur, noise and clean imagery two orders of magnitude apart — where a single global quality score could not.</p>
+  <p class="meta">IQA pipeline &middot; OSM aerial imagery &middot; 198-image bench</p>
+
+  <h2><span class="num">01</span>Why a global score is not enough</h2>
+  <p>The pipeline used to rely on BRISQUE, a natural-statistics model that returns one degradation score. The problem is not its accuracy but its <strong>nature</strong>: it says an image is degraded, never how. The pipeline therefore had to guess, trying sharpening first and then smoothing — which amplified the noise before smoothing it, and smoothed the blur after having sharpened it.</p>
+  <p>On this domain it was also outside its training distribution: 28&nbsp;% of the untouched source images already exceeded its threshold, and it cost 640&nbsp;ms per image against 11&nbsp;ms for the two measures described here. It was removed.</p>
+
+  <h2><span class="num">02</span>The Immerk&aelig;r estimator</h2>
+  <p>Measuring noise without having the clean image sounds ill-posed: a local variation could be noise or a genuine detail. What separates them is their <strong>spatial structure</strong>. Sensor noise is independent from one pixel to the next; image structure is locally correlated — a roof, a road, a field form flat areas or smooth gradients.</p>
+  <p>The idea is therefore to build an operator that <strong>cancels everything locally regular</strong>, and to measure what is left.</p>
+
+  <figure class="figbox">
+    <svg viewBox="0 0 660 268" role="img" aria-label="The Immerkaer mask is the outer product of the second-difference kernel 1, -2, 1 with itself">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L9,5 L0,9 z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g font-family="IBM Plex Mono, monospace" font-size="13" fill="currentColor">
+
+        <text x="260" y="26" font-size="11" fill="var(--muted)" font-family="IBM Plex Sans, sans-serif" letter-spacing="1">SECOND DIFFERENCE IN X</text>
+        <g>
+          <rect x="260" y="38" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <rect x="300" y="38" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <rect x="340" y="38" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <text x="280" y="63" text-anchor="middle">1</text>
+          <text x="320" y="63" text-anchor="middle">−2</text>
+          <text x="360" y="63" text-anchor="middle">1</text>
+        </g>
+
+        <text x="172" y="100" font-size="11" fill="var(--muted)" font-family="IBM Plex Sans, sans-serif" letter-spacing="1" text-anchor="end">IN Y</text>
+        <g>
+          <rect x="180" y="108" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <rect x="180" y="148" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <rect x="180" y="188" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1"/>
+          <text x="200" y="133" text-anchor="middle">1</text>
+          <text x="200" y="173" text-anchor="middle">−2</text>
+          <text x="200" y="213" text-anchor="middle">1</text>
+        </g>
+
+        <text x="240" y="174" text-anchor="middle" font-size="16" fill="var(--accent)">⊗</text>
+
+        <g stroke="var(--accent)" stroke-width="1.5" fill="none">
+          <rect x="260" y="108" width="40" height="40"/><rect x="300" y="108" width="40" height="40"/><rect x="340" y="108" width="40" height="40"/>
+          <rect x="260" y="148" width="40" height="40"/><rect x="300" y="148" width="40" height="40"/><rect x="340" y="148" width="40" height="40"/>
+          <rect x="260" y="188" width="40" height="40"/><rect x="300" y="188" width="40" height="40"/><rect x="340" y="188" width="40" height="40"/>
+        </g>
+        <g fill="currentColor">
+          <text x="280" y="133" text-anchor="middle">1</text><text x="320" y="133" text-anchor="middle">−2</text><text x="360" y="133" text-anchor="middle">1</text>
+          <text x="280" y="173" text-anchor="middle">−2</text><text x="320" y="173" text-anchor="middle" font-weight="500" fill="var(--accent)">4</text><text x="360" y="173" text-anchor="middle">−2</text>
+          <text x="280" y="213" text-anchor="middle">1</text><text x="320" y="213" text-anchor="middle">−2</text><text x="360" y="213" text-anchor="middle">1</text>
+        </g>
+
+        <line x1="392" y1="168" x2="432" y2="168" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+        <text x="444" y="160" font-size="12" font-family="IBM Plex Sans, sans-serif" fill="var(--muted)">sum of squares</text>
+        <text x="444" y="180" font-size="15" fill="currentColor">Σ cᵢ² = 36</text>
+
+        <text x="260" y="254" font-size="12" font-family="IBM Plex Sans, sans-serif" fill="var(--muted)">vanishes on any surface I(x,y) = f(x) + g(y) that is affine</text>
+      </g>
+    </svg>
+    <figcaption>The mask is the outer product of the second-difference kernel <code>[1, −2, 1]</code> with itself. Because that 1-D kernel cancels any linear sequence, the 2-D mask cancels every plane and every additively separable gradient. It can also be written <code>L₂ − 2·L₁</code>, the difference between the diagonal laplacian and twice the four-neighbour laplacian.</figcaption>
+  </figure>
+
+  <h3>What survives the filter</h3>
+  <p>Run this mask over a sky gradient, a plain wall, a lighting ramp: the response is almost zero. Run it over decorrelated noise: every pixel contributes in full. It is a very-high-pass filter built to be blind to the image and sensitive to the noise alone.</p>
+
+  <h3>Where the two constants come from</h3>
+  <pre><code>σ = sqrt(π/2) · Σ|response| / (6 · (W−2) · (H−2))</code></pre>
+  <p><strong>The 6</strong> is the norm of the mask. If the input noise is i.i.d. with standard deviation σ, the response at one pixel is a linear combination whose variance is σ²·Σcᵢ². Here Σcᵢ² = 36, so the standard deviation of the response is 6σ. Dividing by 6 brings the measure back to the scale of the original noise, <strong>in grey levels</strong> — a σ of 12 compares directly against the 8 to 25 levels the generator injects.</p>
+  <p><strong>The √(π/2)</strong> converts a mean absolute deviation into a standard deviation. We sum absolute values rather than squares, which stands up better to the sharp edges that escape the cancellation. For a zero-mean Gaussian, E|X| = σ·√(2/π), hence the inverse factor ≈ 1.2533 to get back to σ.</p>
+  <p>The <code>(W−2)·(H−2)</code> counts the positions where the 3&times;3 mask fits entirely inside the image: the average is taken over the pixels actually measured, border excluded.</p>
+
+  <pre><code>def f_noise(img_arr):
+    gray = cv2.cvtColor(img_arr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    height, width = gray.shape
+    response = np.abs(cv2.filter2D(gray, -1, _NOISE_KERNEL)).sum()
+    return float(np.sqrt(np.pi / 2) * response / (6.0 * (width - 2) * (height - 2)))</code></pre>
+
+  <h2><span class="num">03</span>The variance of the laplacian</h2>
+  <p>The laplacian is the second-derivative operator. Over an area of constant or ramped intensity its response is zero; over an edge it is strong, positive on one side and negative on the other. The laplacian map of an image is therefore centred around zero, and its <strong>variance</strong> measures the amplitude of its excursions — the strength and the abundance of the edges. It is the classic autofocus criterion: a camera looks for the focus-ring position that maximises it.</p>
+
+  <figure class="figbox">
+    <svg viewBox="0 0 660 272" role="img" aria-label="A sharp edge produces a tall narrow pair of second-derivative excursions; a blurred edge produces low wide ones">
+      <g fill="currentColor">
+        <text x="40" y="20" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">sharp edge</text>
+        <text x="360" y="20" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">blurred edge</text>
+
+        <text x="30" y="80" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="var(--muted)" text-anchor="end" transform="rotate(-90 30 80)">intensity</text>
+
+        <line x1="40" y1="125" x2="300" y2="125" stroke="var(--line)" stroke-width="1"/>
+        <path d="M40,110 L155,110 L175,45 L300,45" fill="none" stroke="var(--accent)" stroke-width="2"/>
+
+        <line x1="360" y1="125" x2="620" y2="125" stroke="var(--line)" stroke-width="1"/>
+        <path d="M360,110 L400,110 C440,110 450,45 490,45 L620,45" fill="none" stroke="var(--accent)" stroke-width="2"/>
+
+        <text x="30" y="215" font-family="IBM Plex Sans, sans-serif" font-size="10" fill="var(--muted)" text-anchor="end" transform="rotate(-90 30 215)">2nd derivative</text>
+
+        <line x1="40" y1="212" x2="300" y2="212" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
+        <path d="M40,212 L150,212 L158,160 L166,212 L170,212 L178,264 L186,212 L300,212" fill="none" stroke="var(--blur)" stroke-width="2"/>
+
+        <line x1="360" y1="212" x2="620" y2="212" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
+        <path d="M360,212 L396,212 C412,212 416,196 432,196 C448,196 452,212 468,212 C484,212 488,228 504,228 C520,228 524,212 540,212 L620,212" fill="none" stroke="var(--blur)" stroke-width="2"/>
+
+        <text x="196" y="168" font-family="IBM Plex Sans, sans-serif" font-size="11" fill="var(--muted)">high variance</text>
+        <text x="548" y="200" font-family="IBM Plex Sans, sans-serif" font-size="11" fill="var(--muted)">collapsed</text>
+      </g>
+    </svg>
+    <figcaption>A Gaussian blur attenuates the high frequencies; the laplacian, whose frequency response is −4π²|f|², amplifies them. The two compose, and there is nothing left to amplify. On the bench, the median goes from 351 for a clean image to 10 for a blurred one. The real gap is harsher than this sketch suggests.</figcaption>
+  </figure>
+
+  <pre><code>def f_sharpness(img_arr):
+    gray = cv2.cvtColor(img_arr, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())</code></pre>
+
+  <h2><span class="num">04</span>The order of the two tests matters</h2>
+  <p>Noise is the highest-frequency signal there is, since it is decorrelated from one pixel to the next. The laplacian therefore amplifies it massively: <strong>3572 in median for a noisy image</strong>, ten times more than a clean one. By this criterion a noisy image reads as <em class="term">extremely sharp</em>.</p>
+
+  <figure class="figbox">
+    <svg viewBox="0 0 660 172" role="img" aria-label="The noise test comes before the blur test, because a noisy image would pass the sharpness test undetected">
+      <defs>
+        <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,1 L9,5 L0,9 z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g font-family="IBM Plex Sans, sans-serif" font-size="12" fill="currentColor">
+
+        <rect x="8" y="92" width="72" height="34" fill="none" stroke="currentColor" stroke-width="1" rx="2"/>
+        <text x="44" y="113" text-anchor="middle">image</text>
+
+        <rect x="112" y="92" width="126" height="34" fill="none" stroke="var(--accent)" stroke-width="1.5" rx="2"/>
+        <text x="175" y="113" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11">noise &gt; 5.0 ?</text>
+
+        <rect x="124" y="20" width="102" height="30" fill="none" stroke="var(--noise)" stroke-width="1.5" rx="2"/>
+        <text x="175" y="40" text-anchor="middle" fill="var(--noise)">noise</text>
+
+        <rect x="272" y="92" width="140" height="34" fill="none" stroke="var(--accent)" stroke-width="1.5" rx="2"/>
+        <text x="342" y="113" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11">sharpness &lt; 40 ?</text>
+
+        <rect x="291" y="20" width="102" height="30" fill="none" stroke="var(--blur)" stroke-width="1.5" rx="2"/>
+        <text x="342" y="40" text-anchor="middle" fill="var(--blur)">blur</text>
+
+        <rect x="446" y="92" width="150" height="34" fill="none" stroke="var(--clean)" stroke-width="1.5" rx="2"/>
+        <text x="521" y="113" text-anchor="middle" fill="var(--clean)">no defect</text>
+
+        <line x1="80" y1="109" x2="106" y2="109" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <line x1="175" y1="92" x2="175" y2="56" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="184" y="76" font-size="11" fill="var(--muted)">yes</text>
+        <line x1="238" y1="109" x2="266" y2="109" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="243" y="132" font-size="11" fill="var(--muted)">no</text>
+        <line x1="342" y1="92" x2="342" y2="56" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="351" y="76" font-size="11" fill="var(--muted)">yes</text>
+        <line x1="412" y1="109" x2="440" y2="109" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+        <text x="417" y="132" font-size="11" fill="var(--muted)">no</text>
+
+        <text x="8" y="163" font-size="11.5" fill="var(--muted)">Swapping the two tests would let every noisy image through: noise pushes sharpness up, not down.</text>
+      </g>
+    </svg>
+    <figcaption>The asymmetry does not run both ways. A blurred image has a noise σ of 0.31: it is never at risk of being taken for noise, whereas a noisy image would systematically read as sharp.</figcaption>
+  </figure>
+
+  <h2><span class="num">05</span>Separating power</h2>
+  <p>Measured on the 198 images of the bench, p10–p90 intervals per class. The chosen thresholds fall in the gaps.</p>
+
+  <figure class="figbox">
+    <svg viewBox="0 0 660 302" role="img" aria-label="On both measures the p10 to p90 intervals of the blurred, clean and noisy classes do not overlap, and the thresholds fall in the empty intervals">
+      <g font-family="IBM Plex Sans, sans-serif" font-size="11" fill="currentColor">
+
+        <text x="0" y="14" font-size="11.5" font-weight="600">noise σ — grey levels</text>
+        <line x1="463.5" y1="34" x2="463.5" y2="118" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="4 3"/>
+        <text x="469" y="31" font-size="10.5" fill="var(--accent)" font-family="IBM Plex Mono, monospace">threshold 5.0</text>
+        <rect x="133.8" y="40" width="35.9" height="16" fill="var(--blur)" rx="2"/>
+        <rect x="227.9" y="64" width="185.7" height="16" fill="var(--clean)" rx="2"/>
+        <rect x="513.9" y="88" width="82.2" height="16" fill="var(--noise)" rx="2"/>
+        <text x="92" y="52" text-anchor="end" fill="var(--muted)">blurred</text>
+        <text x="92" y="76" text-anchor="end" fill="var(--muted)">clean</text>
+        <text x="92" y="100" text-anchor="end" fill="var(--muted)">noisy</text>
+        <line x1="100" y1="118" x2="620" y2="118" stroke="var(--line)" stroke-width="1"/>
+        <g font-family="IBM Plex Mono, monospace" font-size="10" fill="var(--muted)" text-anchor="middle">
+          <text x="145.8" y="133">0.3</text><text x="281.7" y="133">1</text><text x="405.8" y="133">3</text><text x="541.7" y="133">10</text>
+        </g>
+
+        <text x="0" y="172" font-size="11.5" font-weight="600">Laplacian variance</text>
+        <line x1="270.6" y1="192" x2="270.6" y2="276" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="4 3"/>
+        <text x="276" y="189" font-size="10.5" fill="var(--accent)" font-family="IBM Plex Mono, monospace">threshold 40</text>
+        <rect x="119.0" y="198" width="143.2" height="16" fill="var(--blur)" rx="2"/>
+        <rect x="338.2" y="222" width="158.0" height="16" fill="var(--clean)" rx="2"/>
+        <rect x="512.4" y="246" width="85.2" height="16" fill="var(--noise)" rx="2"/>
+        <text x="92" y="210" text-anchor="end" fill="var(--muted)">blurred</text>
+        <text x="92" y="234" text-anchor="end" fill="var(--muted)">clean</text>
+        <text x="92" y="258" text-anchor="end" fill="var(--muted)">noisy</text>
+        <line x1="100" y1="276" x2="620" y2="276" stroke="var(--line)" stroke-width="1"/>
+        <g font-family="IBM Plex Mono, monospace" font-size="10" fill="var(--muted)" text-anchor="middle">
+          <text x="179.4" y="291">10</text><text x="331.2" y="291">100</text><text x="482.5" y="291">1000</text>
+        </g>
+      </g>
+    </svg>
+    <figcaption>Logarithmic axes. On the noise σ, the tightest gap is a factor of 2.4 between the p90 of the clean images (3.21) and the p10 of the noisy ones (7.81). On the laplacian variance, it is a factor of 3.2 between blurred and clean.</figcaption>
+  </figure>
+
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>class</th><th>noise σ</th><th>laplacian variance</th></tr></thead>
+      <tbody>
+        <tr><td><span class="sw" style="background:var(--blur)"></span>blurred</td><td>0.27 – 0.37</td><td>4 – 35</td></tr>
+        <tr><td><span class="sw" style="background:var(--clean)"></span>clean</td><td>0.62 – 3.21</td><td>111 – 1219</td></tr>
+        <tr><td><span class="sw" style="background:var(--noise)"></span>noisy</td><td>7.81 – 16.18</td><td>1563 – 5704</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Blurred images fall <em class="term">below</em> the clean ones on the noise σ, and that makes sense: a Gaussian blur is a low-pass filter, it removes what little noise the image contained. The estimator therefore also measures blur, but in the wrong direction to serve as a detector — hence the second measure.</p>
+
+  <h2><span class="num">06</span>Three limitations worth knowing</h2>
+
+  <h3>The laplacian variance depends on exposure</h3>
+  <p>Multiplying an image by a gain <em class="term">k</em> multiplies all its gradients by <em class="term">k</em>, and therefore the laplacian variance by <em class="term">k²</em>. Darkening by a factor of 0.4 divides the measure by more than 6. The underexposed images of the bench drop to 30 at the p10, below the threshold of 40 — six of them were labelled "blurred". Correcting the exposure <strong>before</strong> the frequency stage was enough to recover all of them.</p>
+  <p>A more fundamental fix exists: normalise by the variance of the image, <code>var(laplacian) / var(grey)</code>. The gain <em class="term">k²</em> cancels between numerator and denominator, and the measure becomes invariant to exposure.</p>
+
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>class</th><th>absolute</th><th>normalised</th></tr></thead>
+      <tbody>
+        <tr><td><span class="sw" style="background:var(--blur)"></span>blurred</td><td>4 – 35</td><td>0.002 – 0.018</td></tr>
+        <tr><td><span class="sw" style="background:var(--clean)"></span>clean</td><td>111 – 1219</td><td>0.057 – 0.547</td></tr>
+        <tr><td>underexposed</td><td class="neg">30 – 159</td><td class="pos">0.072 – 0.739</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>In absolute terms the underexposed images overlap the blurred ones. Normalised, there is no overlap left — a margin of a factor of 4. The blurred/clean margin stays identical: normalising buys invariance, not sensitivity.</p>
+
+  <h3>An absolute threshold for a quantity that depends on the scene</h3>
+  <p>The sources range from 111 to 1219 in sharpness. An image starting at 635 can lose 90&nbsp;% of its sharpness and stay above the threshold, while an image starting at 120 gets caught after losing far less.</p>
+  <div class="callout">
+    <span class="lbl">real case — img_19</span>
+    <p style="font-family:var(--sans); font-size:0.9rem">Source at 635, blurred down to <strong>60</strong>, threshold at 40. The sharpness dropped by a factor of 10, it is genuine blur, and it goes unnoticed. The three missed blurs on the bench are all of this kind: 60, 51 and 82.</p>
+  </div>
+
+  <h3>A second derivative cannot tell a detail from an artifact</h3>
+  <p>The sharpening kernel drives the laplacian variance up by creating <em class="term">ringing</em> halos around the edges — excellent, perfectly crisp edges, as far as the measure is concerned. The measure rises, the threshold is cleared, and the image has not been restored for all that.</p>
+  <p>SSIM against the source image confirms it: <strong>+0.022 on blur</strong>, against +0.152 for noise and +0.467 for underexposure. That is measurement noise. On this axis, only an external reference judges honestly — which the bench has and a production pipeline never will.</p>
+
+  <h2><span class="num">07</span>What it gave</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>exact class</th><th>with BRISQUE</th><th>with the two measures</th></tr></thead>
+      <tbody>
+        <tr><td>blurred</td><td>17 / 29</td><td class="pos">25 / 29</td></tr>
+        <tr><td>noisy</td><td>18 / 28</td><td class="pos">28 / 28</td></tr>
+        <tr><td>clean</td><td>22 / 29</td><td class="pos">28 / 29</td></tr>
+        <tr><td>underexposed</td><td>27 / 28</td><td class="pos">28 / 28</td></tr>
+        <tr><td><strong>total</strong></td><td><strong>151 / 198</strong> — 76 %</td><td class="pos"><strong>185 / 198</strong> — 93 %</td></tr>
+        <tr><td>bench runtime</td><td>877 s</td><td class="pos">42 s</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The caveat that comes with these numbers: the bench only contains Gaussian blur and Gaussian noise, which is exactly what these two measures model. Their victory is partly won in advance. On real data — compression, ringing, banding, directional motion blur — a global score might catch what they ignore, and the bench is structurally unable to say so.</p>
+
+  <p class="foot">Implemented in <code>analyse_tools/IQA_frequency.py</code> — <code>f_noise</code>, <code>f_sharpness</code>, <code>f_detect</code>. Full research log in <code>doc/notes_IQA.txt</code>.</p>
+
+</div>

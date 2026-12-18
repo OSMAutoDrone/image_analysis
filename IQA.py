@@ -1,9 +1,9 @@
-"""Main inference pipeline. It will look in an image folder or single image, 
-run the three stages of the IQA pipeline on each, 
-and write a CSV summary of the defects found. Corrected images are written to a separate folder.
+"""Main IQA pipeline: analyse a folder of images, or a single image, and
+report the defects found.
 
-The three stages are run in order: exposition, frequency, saturation. 
-Each stage may add a defect to the list, and may correct the image in place.
+The three stages run in a fixed order -- exposure, frequency, saturation -- and
+each one may flag a defect and correct it. A CSV summary is always written;
+only the images that were actually corrected are saved to the output folder.
 """
 import argparse
 import csv
@@ -27,9 +27,12 @@ DEFECTS = ("blur", "noise", "overexposed", "underexposed",
 
 
 def correct_exposition(img, defects, skip_corrections=False):
-    """Infer the exposure defect from the mean luminance, then apply the matching correction if skip_correction is False."""
+    """Flag an exposure defect from the mean luminance, then pull it back in range.
+
+    The gain is re-applied up to EXP_MAX_PASSES times: a single clipped factor
+    does not always land inside the band when the image starts far outside it.
+    """
     mean = exp_analysis(img)
-    # No defect detected
     if EXP_LOW <= mean <= EXP_HIGH:
         return img
     defects.append("underexposed" if mean < EXP_LOW else "overexposed")
@@ -45,7 +48,11 @@ def correct_exposition(img, defects, skip_corrections=False):
 
 
 def correct_frequency(img, defects, skip_corrections=False):
-    """Infer the frequency defect from the image, then apply the matching correction if skip_correction is False."""
+    """Flag the frequency defect, then apply the matching correction.
+
+    Only one label is ever produced here: f_detect commits to blur or noise,
+    never both.
+    """
     mode = f_detect(img)
     if mode is None:
         return img
@@ -59,9 +66,11 @@ def _sat_ok(chroma):
 
 
 def correct_saturation(img, defects, skip_corrections=False):
-    """Infer the saturation defect from the chroma, then pull it back in range.
+    """Flag the saturation defect from the chroma, then pull it back in range.
 
-    Runs after the exposure pass, and genuinely depends on it.
+    Runs after the exposure pass and genuinely depends on it: clipping in BGR
+    moves the chroma, so the measure only means something once the luminance
+    has been normalised.
     """
     chroma = sat_analysis(img)
     if _sat_ok(chroma):
@@ -79,8 +88,18 @@ def correct_saturation(img, defects, skip_corrections=False):
 
 
 def process(img, skip_corrections=False):
-    """Run the three stages on a BGR image. Runs in order: exposition, frequency, saturation. Each stage may add a defect to the list.
-    corrections are applied in place if skip_corrections is False, and the final image is returned.
+    """Run the three stages on a BGR image and return it with its defect list.
+
+    The exposure correction runs even when skip_corrections is set, and that is
+    deliberate. Both later measures react to luminance -- the laplacian variance
+    scales with the square of the gain, and clipping in BGR shifts the chroma --
+    so reading them off an uncorrected image inflates the blur and
+    undersaturation counts. The corrected image is thrown away on the way out,
+    so analysis-only mode flags exactly the same images as a full run.
+
+    Args:
+        img: BGR image.
+        skip_corrections: Analyse only, and return the image untouched.
 
     Returns:
         (image, defects) -- defects named in the order the stages run.
@@ -109,7 +128,7 @@ def write_report(report_path, flagged, total):
         os.makedirs(folder, exist_ok=True)
     with open(report_path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["defaut", "images", "nombre", "pourcentage"])
+        writer.writerow(["defect", "images", "count", "percentage"])
         for defect in DEFECTS:
             names = flagged[defect]
             share = 100.0 * len(names) / total if total else 0.0
@@ -118,17 +137,17 @@ def write_report(report_path, flagged, total):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Analyse, et corrige par defaut, un dossier d'images ou une image seule.")
+        description="Analyse, and by default correct, a folder of images or a single image.")
     parser.add_argument("--input_path", default=INPUT_DIR,
-                        help="Dossier d'images, ou fichier image si --single_image.")
+                        help="Image folder, or an image file when --single_image is set.")
     parser.add_argument("--output_path", default=OUTPUT_DIR,
-                        help="Dossier ou sont ecrites les images corrigees.")
+                        help="Folder the corrected images are written to.")
     parser.add_argument("--report_path", default=REPORT_PATH,
-                        help="Chemin du CSV de resultats, ecrit dans tous les cas.")
+                        help="Path of the results CSV, written in every case.")
     parser.add_argument("--skip_corrections", action="store_true",
-                        help="N'analyser que : aucune correction, aucune image ecrite.")
+                        help="Analyse only: no correction applied, no image written.")
     parser.add_argument("--single_image", action="store_true",
-                        help="Traiter --input_path comme un fichier image unique.")
+                        help="Treat --input_path as a single image file.")
     return parser.parse_args()
 
 
@@ -154,10 +173,10 @@ def run_pipeline():
         # Only corrected images are written.
         if defects and not args.skip_corrections:
             cv2.imwrite(os.path.join(args.output_path, os.path.basename(path)), img)
-        print(f"{name}: {', '.join(defects) if defects else 'aucun defaut'}")
+        print(f"{name}: {', '.join(defects) if defects else 'no defect'}")
 
     write_report(args.report_path, flagged, total)
-    print(f"\n{total} images analysees -> {args.report_path}")
+    print(f"\n{total} images analysed -> {args.report_path}")
 
 
 if __name__ == "__main__":

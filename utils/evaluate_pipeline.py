@@ -1,7 +1,7 @@
-"""Score IQA_pipeline against the labelled set produced by generate_abberation.
+"""Score the IQA pipeline against the labelled set built by generate_abberation.
 
 Writes a timestamped run folder holding results.csv, confusion.csv, summary.txt
-and, for every image, a source | degraded | corrected triptych filed under the
+and, for every image, a degraded | corrected | source triptych filed under the
 outcome it got, so a failure can be read by eye as well as by number.
 """
 
@@ -22,8 +22,9 @@ from utils.generate_abberation import INPUT_DIR as SOURCE_DIR, OUTPUT_DIR as AUG
 RUNS_DIR = "runs"
 PANEL_WIDTH = 420
 
-# What the pipeline can say, in the order it decides: a frequency failure stops
-# the later stages from running at all, so a frequency label always comes first.
+# What the pipeline can say. An image often carries several tags and the
+# confusion matrix needs exactly one, so this order doubles as the tie-break:
+# the first label found here becomes the prediction.
 PREDICTIONS = ("blur", "noise", "overexposed", "underexposed",
                "oversaturated", "undersaturated")
 
@@ -38,7 +39,8 @@ def predict(tags):
     """Read back the defects the pipeline acted on, from its correction tags.
 
     correct_frequency commits to a single frequency label, so blur and noise
-    are mutually exclusive here and the matrix can tell them apart.
+    are mutually exclusive here and the matrix can tell them apart. An image
+    with no tag at all is reported as clean.
     """
     labels = [label for label in PREDICTIONS if label in tags]
     return labels or ["clean"]
@@ -50,13 +52,13 @@ def check(img_arr):
     mean, chroma = exp_analysis(img_arr), sat_analysis(img_arr)
     reasons = []
     if sigma > NOISE_SIGMA:
-        reasons.append(f"bruit {sigma:.1f} > {NOISE_SIGMA}")
+        reasons.append(f"noise {sigma:.1f} > {NOISE_SIGMA}")
     if sharpness < BLUR_VARIANCE:
-        reasons.append(f"nettete {sharpness:.0f} < {BLUR_VARIANCE}")
+        reasons.append(f"sharpness {sharpness:.0f} < {BLUR_VARIANCE}")
     if not EXP_LOW <= mean <= EXP_HIGH:
-        reasons.append(f"mean {mean:.0f} hors [{EXP_LOW},{EXP_HIGH}]")
+        reasons.append(f"mean {mean:.0f} outside [{EXP_LOW},{EXP_HIGH}]")
     if not (chroma < SAT_GREY or SAT_LOW <= chroma <= SAT_HIGH):
-        reasons.append(f"chroma {chroma:.1f} hors [{SAT_LOW},{SAT_HIGH}]")
+        reasons.append(f"chroma {chroma:.1f} outside [{SAT_LOW},{SAT_HIGH}]")
     return sigma, sharpness, mean, chroma, " ; ".join(reasons)
 
 
@@ -104,30 +106,30 @@ def rate_line(label, group):
 
 def report(records, matrix):
     """Build the summary printed in the terminal and saved beside the results."""
-    lines = ["=== Detection et correction par categorie ===",
-             f"{'categorie':16}{'n':>5}{'detecte':>10}{'corrige':>10}"]
+    lines = ["=== Detection and correction by category ===",
+             f"{'category':16}{'n':>5}{'detected':>10}{'corrected':>10}"]
     for truth in DEFECTS:
         group = [r for r in records if r["truth"] == truth]
         if group:
             lines.append(rate_line(truth, group))
     lines.append(rate_line("TOTAL", records))
 
-    lines += ["", "=== Matrice de confusion (lignes = verite, colonnes = prediction) ==="]
+    lines += ["", "=== Confusion matrix (rows = truth, columns = prediction) ==="]
     lines.append(f"{'':16}" + "".join(f"{column[:12]:>14}" for column in COLUMNS))
     for truth in DEFECTS:
         lines.append(f"{truth:16}" + "".join(f"{matrix[(truth, column)]:14}" for column in COLUMNS))
 
-    lines += ["", "=== Repartition des issues ==="]
+    lines += ["", "=== Outcome breakdown ==="]
     buckets = collections.Counter(r["outcome"] for r in records)
     for bucket in BUCKETS:
         lines.append(f"  {bucket:20}{buckets[bucket]:5} ({buckets[bucket] / len(records):.0%})")
 
-    lines += ["", "=== Premier seuil bloquant, sur les images non corrigees ==="]
+    lines += ["", "=== First blocking gate, on the images not repaired ==="]
     blocked = collections.Counter(r["blocked_on"] for r in records if not r["corrected"])
     for gate, count in blocked.most_common():
         lines.append(f"  {gate:20}{count:5}")
-    lines.append("  (les etages s'enchainent sous condition : un echec amont empeche")
-    lines.append("   les seuils suivants d'etre seulement tentes)")
+    lines.append("  (an image can fail several gates at once: only the first one,")
+    lines.append("   in the order noise/sharpness/mean/chroma, is counted here)")
     return lines
 
 
@@ -136,7 +138,7 @@ def main():
     with open(manifest_path, encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
     if not rows:
-        raise SystemExit(f"{manifest_path} est vide : lance d'abord generate_abberation.py")
+        raise SystemExit(f"{manifest_path} is empty: run generate_abberation.py first")
 
     run_dir = os.path.join(RUNS_DIR, time.strftime("eval_%Y%m%d_%H%M%S"))
     records = []
@@ -169,15 +171,15 @@ def main():
         folder = os.path.join(run_dir, bucket, truth)
         os.makedirs(folder, exist_ok=True)
         cv2.imwrite(os.path.join(folder, row["output"]), np.hstack([
-            panel(degraded, f"1. degradee : {truth} x{float(row['intensity']):.2f}",
-                  f"bruit {sigma_in:.1f}  nettete {sharp_in:.0f}"
+            panel(degraded, f"1. degraded : {truth} x{float(row['intensity']):.2f}",
+                  f"noise {sigma_in:.1f}  sharpness {sharp_in:.0f}"
                   f"  mean {float(row['mean_after']):.0f}  chroma {float(row['chroma_after']):.1f}"),
-            panel(corrected, f"2. corrigee -> {'|'.join(labels)}",
-                  f"bruit {sigma:.1f}  nettete {sharpness:.0f}"
+            panel(corrected, f"2. corrected -> {'|'.join(labels)}",
+                  f"noise {sigma:.1f}  sharpness {sharpness:.0f}"
                   f"  mean {mean:.0f}  chroma {chroma:.1f}",
-                  reason or "dans toutes les tolerances"),
+                  reason or "within all tolerances"),
             panel(source, "3. source (reference)",
-                  f"bruit {f_noise(source):.1f}  nettete {f_sharpness(source):.0f}"
+                  f"noise {f_noise(source):.1f}  sharpness {f_sharpness(source):.0f}"
                   f"  mean {exp_analysis(source):.0f}  chroma {sat_analysis(source):.1f}"),
         ]))
         print(f"[{index:3}/{len(rows)}] {row['output']:32} {truth:15} -> {'|'.join(labels):22} {bucket}")
@@ -199,7 +201,7 @@ def main():
         handle.write(summary + "\n")
 
     print("\n" + summary)
-    print(f"\n{len(records)} images en {time.time() - started:.0f}s -> {run_dir}")
+    print(f"\n{len(records)} images in {time.time() - started:.0f}s -> {run_dir}")
 
 
 if __name__ == "__main__":

@@ -21,10 +21,10 @@ RUNS_DIR = "runs"
 FIGURE = "corrections.png"
 
 PANELS = (
-    ("noise", "Bruit  (sigma, niveaux de gris)", (0.0, NOISE_SIGMA), "log"),
-    ("sharp", "Nettete  (variance du laplacien)", (BLUR_VARIANCE, None), "log"),
-    ("mean", "Exposition  (luminance moyenne)", (EXP_LOW, EXP_HIGH), "linear"),
-    ("chroma", "Saturation  (chroma LAB)", (SAT_LOW, SAT_HIGH), "linear"),
+    ("noise", "Noise  (sigma, grey levels)", (0.0, NOISE_SIGMA), "log"),
+    ("sharp", "Sharpness  (laplacian variance)", (BLUR_VARIANCE, None), "log"),
+    ("mean", "Exposure  (mean luminance)", (EXP_LOW, EXP_HIGH), "linear"),
+    ("chroma", "Saturation  (LAB chroma)", (SAT_LOW, SAT_HIGH), "linear"),
 )
 
 OUT_OF_BAND = "#C0392B"
@@ -69,7 +69,7 @@ def draw(axis, rows, column, title, band, scale):
 
     axis.set_xlim(-0.12, 1.12)
     axis.set_xticks([0, 1])
-    axis.set_xticklabels(["avant", "apres"], fontsize=11)
+    axis.set_xticklabels(["before", "after"], fontsize=11)
     axis.set_title(title, fontsize=12, pad=10, loc="left")
     axis.tick_params(labelsize=9)
     for side in ("top", "right"):
@@ -79,7 +79,7 @@ def draw(axis, rows, column, title, band, scale):
         ((low is not None and float(r[f"{column}_after"]) < low)
          or (high is not None and float(r[f"{column}_after"]) > high))
         for r in rows)
-    axis.text(0.5, -0.17, f"hors tolerance : {outside} avant  ->  {still} apres",
+    axis.text(0.5, -0.17, f"out of tolerance: {outside} before  ->  {still} after",
               transform=axis.transAxes, ha="center", fontsize=10, color=OUT_OF_BAND)
 
 
@@ -92,7 +92,7 @@ def main():
     for axis, (column, title, band, scale) in zip(axes, PANELS):
         draw(axis, rows, column, title, band, scale)
 
-    figure.suptitle(f"Convergence des {len(rows)} images vers les tolerances du pipeline",
+    figure.suptitle(f"Convergence of the {len(rows)} images toward the pipeline tolerances",
                     fontsize=15, y=0.99, x=0.065, ha="left")
     figure.tight_layout(rect=(0, 0.04, 1, 0.95))
     out_path = os.path.join(run_dir, FIGURE)
