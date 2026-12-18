@@ -1,6 +1,7 @@
 ================================================================================
 IQA PIPELINE - ANALYSIS NOTES
 State as of 2026-09-10. Every measurement was taken on the OSM set
+**THESE ARE DEVELOPLMENT NOTES, NOT THE CURRENT STATE OF THE CODE**
 (../AI_analysis/data/base/osm/img, 198 aerial images) unless stated otherwise.
 ================================================================================
 

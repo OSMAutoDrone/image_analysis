@@ -233,6 +233,26 @@ all four gates, rather than trusting what the pipeline reported about itself.
 `utils/plot_corrections.py` turns a run into a four-panel before/after chart showing
 every image converging toward the tolerance bands.
 
+### Running it
+
+The three scripts resolve their paths against the current working directory, and
+`evaluate_pipeline` imports from the project root. They must therefore be run as
+modules, from the root of the repository:
+
+```bash
+python -m utils.generate_abberation     # build the labelled bench
+python -m utils.evaluate_pipeline       # score the pipeline against it
+python -m utils.plot_corrections        # chart the most recent run
+```
+
+Running `python utils/evaluate_pipeline.py` instead fails with a
+`ModuleNotFoundError`, because only the `utils/` folder ends up on the import path.
+
+One external dependency to be aware of: `generate_abberation` reads its clean source
+images from `../AI_analysis/data/base/osm/img`, a sibling repository. The path is
+hard-coded as `INPUT_DIR` at the top of the file — change it if your source set lives
+somewhere else.
+
 ### Latest results — 198 images
 
 | Class | n | detected | corrected |
